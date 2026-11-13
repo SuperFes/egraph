@@ -80,6 +80,10 @@ and accepts, as the what-if changes are saved. Recorded 2026-10-08.
   finished in a new snapshot that becomes the next boot's root (the default subvolume or a boot
   entry), the one before kept for rollback, with no replay. New beside 16z: the boot side,
   `/etc` and `/var` kept across roots, and what runs between a merge and the reboot.
+  Runs before the reboot stack on the pending snapshot, not on `/`, so the next boot takes the
+  newest. Streaming a snapshot's changes back into a live `/` was weighed and set aside: btrfs
+  receive only makes new subvolumes, and a diff applied by hand clobbers what changed on both
+  sides (vdb, world, caches, `/etc`), which 16z's replay through portage's merge handles.
 - Problems presented, not panicked over: where portage refuses outright, egraph explains and
   offers to try. Example: installing dev-db/mariadb-12 over a file dev-db/mysql-connector-c
   owned made portage mask mariadb-12, though the collision only matters one way (the connector
