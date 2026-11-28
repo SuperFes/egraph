@@ -7,6 +7,7 @@
 #include "minimize.hpp"
 #include "query.hpp"
 #include "replace.hpp"
+#include "request.hpp"
 #include "version.hpp"
 
 #include <algorithm>
@@ -2679,8 +2680,11 @@ Plan empty_plan(const Store& store, const Evaluated& evaluated, const Targets& t
     return plan;
 }
 
-Plan plan_updates(const Store& store, const Evaluated& evaluated, UseRebuilds rebuilds,
-                  const Targets& targets) {
+namespace {
+
+// One plan for targets, restarted for each USE change autounmask asks for.
+Plan plan_once(const Store& store, const Evaluated& evaluated, UseRebuilds rebuilds,
+               const Targets& targets) {
     // emerge restarts with each USE change autounmask asks for, as many times as it backtracks.
     constexpr int restarts = 20;
     std::vector<NeededUseChange> needed;
@@ -2732,6 +2736,63 @@ Plan plan_updates(const Store& store, const Evaluated& evaluated, UseRebuilds re
         changed =
             std::make_shared<const Evaluated>(with_use_changes(evaluated, store, changes_of()));
     }
+}
+
+// The root sets' atoms, and the request's beside them, as emerge completes its graph with them.
+Request roots_of(const Store& store, const Evaluated& evaluated, const Targets& targets) {
+    auto request = parse_request(store, evaluated, std::array{std::string("@world")});
+    auto roots = request ? std::move(*request) : Request{};
+    std::ranges::copy(targets.request, std::back_inserter(roots.arguments));
+    return roots;
+}
+
+Settled settled_of(const Store& store, const Plan& plan) {
+    Settled settled{.moves = std::vector<std::optional<std::uint32_t>>(store.packages.size()),
+                    .added = {}};
+    for (const auto& merge : plan.merges) {
+        if (merge.replaces) {
+            settled.moves.at(*merge.replaces) = merge.candidate;
+        } else {
+            settled.added.push_back(merge.candidate);
+        }
+    }
+    return settled;
+}
+
+} // namespace
+
+Plan plan_updates(const Store& store, const Evaluated& evaluated, UseRebuilds rebuilds,
+                  const Targets& targets) {
+    auto plan = plan_once(store, evaluated, rebuilds, targets);
+    if (!targets.roots || !targets.deep || targets.scope.empty()) {
+        return plan;
+    }
+    // The scope is what the installed packages lead to; emerge completes its graph through the
+    // versions it ends with, so what only a replaced version led to weighs nothing, and holds
+    // nothing back. Planned again until what the plan reaches is its scope; a plan that never
+    // settles keeps the first.
+    constexpr int rounds = 8;
+    const auto roots = roots_of(store, evaluated, targets);
+    auto narrowed = targets;
+    auto settled = plan;
+    for (int round = 0; round < rounds; ++round) {
+        auto scope = settled_reach(store, settled.evaluated_or(evaluated), roots,
+                                   settled_of(store, settled));
+        for (std::size_t id = 0; id < scope.size(); ++id) {
+            scope.at(id) = scope.at(id) && targets.scope.at(id);
+        }
+        if (scope == narrowed.scope) {
+            return settled;
+        }
+        narrowed.scope = std::move(scope);
+        if (!targets.reach.empty()) {
+            for (std::size_t id = 0; id < narrowed.reach.size(); ++id) {
+                narrowed.reach.at(id) = targets.reach.at(id) && narrowed.scope.at(id);
+            }
+        }
+        settled = plan_once(store, evaluated, rebuilds, narrowed);
+    }
+    return plan;
 }
 
 } // namespace egraph

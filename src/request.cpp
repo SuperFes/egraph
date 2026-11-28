@@ -149,9 +149,22 @@ std::optional<Version> version_of(std::string_view cpv, std::string_view cp) {
 class Reach {
   public:
     Reach(const Store& store EGRAPH_KEPT_BY_THIS, const Evaluated& evaluated EGRAPH_KEPT_BY_THIS,
-          const Request& request)
-        : store_(store), evaluated_(evaluated), reached_(store.packages.size()),
+          const Request& request,
+          std::optional<std::reference_wrapper<const Settled>> settled = std::nullopt)
+        : store_(store), evaluated_(evaluated), settled_(settled), reached_(store.packages.size()),
           taken_(evaluated.candidates.size()) {
+        if (settled) {
+            for (const auto& move : settled->get().moves) {
+                if (move) {
+                    merged_[std::string(evaluated.string(evaluated.candidates.at(*move).cp))]
+                        .push_back(*move);
+                }
+            }
+            for (const auto added : settled->get().added) {
+                merged_[std::string(evaluated.string(evaluated.candidates.at(added).cp))].push_back(
+                    added);
+            }
+        }
         for (const auto& argument : request.arguments) {
             if (auto atom = parse_atom(argument.atom)) {
                 // What a USE change could have it merge reaches too.
@@ -219,6 +232,9 @@ class Reach {
     // Visible candidates and installed packages, by cp.
     std::map<std::string, std::vector<std::uint32_t>, std::less<>> visible_;
     std::map<std::string, std::vector<std::uint32_t>, std::less<>> installed_;
+    // What a plan settled on, and its merges by cp; none for the pending updates.
+    std::optional<std::reference_wrapper<const Settled>> settled_;
+    std::map<std::string, std::vector<std::uint32_t>, std::less<>> merged_;
     std::vector<bool> reached_;
     std::vector<bool> taken_;
     std::vector<Step> stack_;
@@ -267,6 +283,24 @@ class Reach {
     }
 
     [[nodiscard]] std::optional<std::uint32_t> best_match(const Atom& atom) const {
+        if (const auto found = merged_.find(atom.cp); found != merged_.end()) {
+            std::optional<std::uint32_t> best;
+            std::optional<egraph::Version> best_version;
+            for (const auto index : found->second) {
+                const auto& candidate = evaluated().candidates.at(index);
+                if (!matches(store(), evaluated(), candidate, atom)) {
+                    continue;
+                }
+                auto version = version_of(evaluated().string(candidate.cpv), atom.cp);
+                if (version && (!best_version || vercmp(*version, *best_version) > 0)) {
+                    best = index;
+                    best_version = std::move(version);
+                }
+            }
+            if (best) {
+                return best;
+            }
+        }
         return best(atom.cp, [&](const Candidate& candidate) {
             return matches(store(), evaluated(), candidate, atom);
         });
@@ -275,6 +309,13 @@ class Reach {
     // An argument moves to the best version its atoms accept in its slot, and stays without
     // one; any other package moves to its update.
     [[nodiscard]] Version version(std::uint32_t id) const {
+        if (settled_) {
+            const auto move = settled_->get().moves.at(id);
+            if (!move) {
+                return {};
+            }
+            return {.installed = false, .candidate = move};
+        }
         const auto& pkg = store().packages.at(id);
         const auto cp = store().string(pkg.cp);
         if (cps_.contains(cp)) {
@@ -672,6 +713,11 @@ std::expected<Request, std::string> parse_request(const Store& store, const Eval
 std::vector<bool> request_reach(const Store& store, const Evaluated& evaluated,
                                 const Request& request) {
     return Reach(store, evaluated, request).walk();
+}
+
+std::vector<bool> settled_reach(const Store& store, const Evaluated& evaluated,
+                                const Request& request, const Settled& settled) {
+    return Reach(store, evaluated, request, std::cref(settled)).walk();
 }
 
 } // namespace egraph
