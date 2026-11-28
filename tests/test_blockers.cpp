@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -504,8 +505,25 @@ TEST_CASE("what only the versions a plan replaces led to holds no update back") 
               "merge kde/meta-2", "merge kde/ws-2", "merge kde/lib-2", "merge qt/base-2",
               "uninstall kde/login-1: kde/ws-2 !kde/login kde/login-1",
               "uninstall qt/sensors-1: qt/base-2 !<qt/sensors-2 qt/sensors-1"});
+    // x11 stays, with what it needs gone: what led to it, and what it lacks.
+    const auto system = make_system(installed, available, {"kde/meta"});
+    const auto plan =
+        egraph::plan_updates(system.store, system.evaluated, egraph::UseRebuilds::none, targets);
+    REQUIRE(plan.left.size() == 1);
+    const auto& left = plan.left.front();
+    const auto cpv_of = [&](std::uint32_t id) {
+        return std::string(system.store.string(system.store.packages.at(id).cpv));
+    };
+    CHECK(cpv_of(left.package) == "kde/x11-1");
+    std::vector<std::string> needed_by;
+    std::ranges::transform(left.needed_by, std::back_inserter(needed_by), cpv_of);
+    CHECK(needed_by == std::vector<std::string>{"kde/meta-1", "kde/login-1"});
+    CHECK(left.broken == std::vector<std::string>{"=kde/lib-1*", "qt/sensors"});
     // Selected, x11 stays in the graph, and so does its hold on lib.
     const auto with_x11 = make_system(installed, available, {"kde/meta", "kde/x11"});
     const auto selected = outcome(with_x11, targets);
     CHECK(std::ranges::find(selected, "merge kde/lib-2") == selected.end());
+    CHECK(
+        egraph::plan_updates(with_x11.store, with_x11.evaluated, egraph::UseRebuilds::none, targets)
+            .left.empty());
 }

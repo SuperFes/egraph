@@ -117,6 +117,7 @@ def test_possible_dependencies_name_their_flags(playgrounds, tmp_path):
 # The rows after the merges: blockers, and what refuses the plan.
 TRAILING_KINDS = (
     "uninstall",
+    "left",
     "blocks",
     "unsatisfied",
     "required-use",
@@ -1040,3 +1041,21 @@ def rows_of(path):
         for line in output.splitlines()
         if "\tmasked\t" in line
     }
+
+
+def test_what_a_plan_leaves_behind_is_listed(playgrounds, tmp_path):
+    """A package only the versions the plan replaces led to holds nothing back, and stays
+    installed with what it needs gone: listed with what led to it and what it lacks."""
+    path = tmp_path / "installed.egraph"
+    write_stores(playgrounds("dropped"), path)
+    left = (
+        "kde-plasma/x11-1\tleft\tkde-plasma/login-1 kde-plasma/meta-1\t"
+        "=kde-plasma/lib-1* dev-qt/sensors"
+    )
+    for command in (["updates", "-D", "--world"], ["plan", "-uD", "@world"]):
+        rows = egraph(path, *command).stdout.splitlines()
+        assert left in rows, command
+        assert [row.split("\t")[0] for row in rows if "\tuninstall\t" in row] == [
+            "dev-qt/sensors-1",
+            "kde-plasma/login-1",
+        ], command

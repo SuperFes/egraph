@@ -126,6 +126,16 @@ struct Uninstall {
     std::vector<std::uint32_t> after;
 };
 
+// An installed package the plan's merges no longer lead to, left installed with run-time
+// dependencies the plan breaks: emerge's graph no longer weighs it, and depclean removes it.
+struct LeftBehind {
+    std::uint32_t package = 0;
+    // The installed packages that led to it and that the plan replaces or uninstalls, sorted.
+    std::vector<std::uint32_t> needed_by;
+    // Its run-time dependencies the plan leaves unsatisfied, as its dependencies print them.
+    std::vector<std::string> broken;
+};
+
 // A dependency nothing visible satisfies.
 struct Missing {
     // The package whose dependency it is; none for one of emerge's arguments.
@@ -155,6 +165,8 @@ struct Plan {
     // In the installed packages' order, each for the first blocker found to need it; then the
     // replaced slots, in the same order.
     std::vector<Uninstall> uninstalls;
+    // In the installed packages' order.
+    std::vector<LeftBehind> left;
     // The blockers emerge cannot resolve, which make it refuse the plan: each with every package
     // it matches that is in the way, sorted.
     std::vector<Block> blocks;
