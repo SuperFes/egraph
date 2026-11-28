@@ -919,6 +919,26 @@ TEST_CASE("updates list uninstalls and blocks after the merges") {
                        "1 upgrade, 1 new, 2 uninstalls, 1 blocker\n");
 }
 
+TEST_CASE("what a plan leaves behind is named with what led to it and what it lacks") {
+    const std::vector<std::string> records{
+        "a/meta-1\tupgrade\ta/meta-2\tgentoo",
+        "a/x11-1\tleft\ta/meta-1 a/login-1\t=a/lib-1* a/sensors",
+    };
+    std::ostringstream out;
+    egraph::human_updates(out, records, plain);
+    CHECK(out.str() ==
+          "U a/meta  1 > 2  ::gentoo\n"
+          "\n"
+          "Left behind\n"
+          "! a/x11-1  no longer needed by a/meta-1 a/login-1\n"
+          "    needs =a/lib-1* a/sensors\n"
+          "    egraph remove a/x11 drops it; egraph select a/x11 keeps it and holds back what it "
+          "needs kept\n"
+          "emerge leaves them installed with what they need gone; depclean removes them\n"
+          "\n"
+          "1 upgrade\n");
+}
+
 TEST_CASE("a replaced slot is uninstalled, replaced by the merge of its new slot") {
     std::ostringstream out;
     egraph::human_updates(out,

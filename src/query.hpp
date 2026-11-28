@@ -182,7 +182,10 @@ enum class HeldLines : std::uint8_t {
 // when only holders reject it. Last, "cpv<TAB>uninstall<TAB>holder<TAB>atom<TAB>blocked" for each
 // installed package the plan uninstalls, with the blocker that needs it (for a replaced slot, the
 // holder and atom empty and the replacing merge's cpv last), then
-// "holder<TAB>blocks<TAB>atom<TAB>blocked" for each blocker emerge cannot resolve, then
+// "cpv<TAB>left<TAB>needed by<TAB>broken" for each installed package the plan leaves behind
+// (Plan::left): the installed cpvs it replaces that led to it, and the dependencies it breaks,
+// each space-separated; then "holder<TAB>blocks<TAB>atom<TAB>blocked" for each blocker emerge
+// cannot resolve, then
 // "cpv<TAB>unsatisfied<TAB>atom" for each dependency nothing satisfies, the cpv empty for an
 // argument; with remedies, when an installed version stands in its way, then the installed cpv it
 // would replace and a "holder cpv atom" field for each package whose atom keeps that version;

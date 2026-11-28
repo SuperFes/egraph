@@ -1385,14 +1385,16 @@ void human_updates(std::ostream& out, std::span<const std::string> records, cons
     std::vector<Fields> use_changes;
     std::vector<Fields> masked;
     std::vector<Fields> orphans;
+    std::vector<Fields> left;
     for (std::size_t i = rows.size(); i-- > 0;) {
         const auto kind = rows.at(i).size() > 1 ? rows.at(i).at(1) : std::string_view{};
         if (kind != "uninstall" && kind != "blocks" && kind != "unsatisfied" &&
             kind != "required-use" && kind != "use-change" && kind != "masked" &&
-            kind != "orphan") {
+            kind != "orphan" && kind != "left") {
             continue;
         }
         auto& into = kind == "uninstall"      ? uninstalls
+                     : kind == "left"         ? left
                      : kind == "blocks"       ? blocks
                      : kind == "unsatisfied"  ? unsatisfied
                      : kind == "required-use" ? unmet
@@ -1409,6 +1411,7 @@ void human_updates(std::ostream& out, std::span<const std::string> records, cons
     std::ranges::reverse(uninstalls);
     std::ranges::reverse(masked);
     std::ranges::reverse(orphans);
+    std::ranges::reverse(left);
     std::ranges::reverse(uninstall_waits);
     std::ranges::reverse(blocks);
     std::ranges::reverse(unsatisfied);
@@ -1699,6 +1702,36 @@ void human_updates(std::ostream& out, std::span<const std::string> records, cons
             }
             out << '\n';
         }
+    }
+    if (!left.empty()) {
+        out << '\n' << paint("Left behind", Tone::heading) << '\n';
+        for (const auto& row : left) {
+            const auto parts = split_cpv(row.at(0));
+            const auto cp = row.at(0).substr(0, parts.category.size() + 1 + parts.name.size());
+            out << paint(glyph.broken, Tone::bad) << ' ' << paint_cpv(row.at(0), paint);
+            if (row.size() > 2 && !row.at(2).empty()) {
+                out << "  " << paint("no longer needed by", Tone::note) << ' ';
+                bool first = true;
+                for (const auto by : std::views::split(row.at(2), ' ')) {
+                    out << (first ? "" : " ") << paint_cpv(std::string_view(by), paint);
+                    first = false;
+                }
+            }
+            out << '\n';
+            if (row.size() > 3) {
+                out << "    " << paint("needs", Tone::note) << ' ' << paint(row.at(3), Tone::bad)
+                    << '\n';
+            }
+            out << "    "
+                << paint(std::format("egraph remove {} drops it; egraph select {} keeps it "
+                                     "and holds back what it needs kept",
+                                     cp, cp),
+                         Tone::note)
+                << '\n';
+        }
+        out << paint("emerge leaves them installed with what they need gone; depclean removes them",
+                     Tone::note)
+            << '\n';
     }
     if (!blocks.empty()) {
         out << '\n' << paint("Blocked", Tone::heading) << '\n';

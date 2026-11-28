@@ -552,6 +552,18 @@ std::vector<std::string> update_lines(const Store& store, const Evaluated& origi
                               member({.candidate = true,
                                       .index = plan.merges.at(each.after.front()).candidate}))));
     }
+    for (const auto& each : plan.left) {
+        std::string needed_by;
+        for (const auto id : each.needed_by) {
+            needed_by += std::format("{}{}", needed_by.empty() ? "" : " ", package(id));
+        }
+        std::string broken;
+        for (const auto& atom : each.broken) {
+            broken += std::format("{}{}", broken.empty() ? "" : " ", atom);
+        }
+        trailing_rows.push_back(
+            std::format("{}\tleft\t{}\t{}", package(each.package), needed_by, broken));
+    }
     for (const auto& each : plan.blocks) {
         trailing_rows.push_back(std::format("{}\tblocks\t{}\t{}", member(each.holder), each.atom,
                                             member(each.blocked)));

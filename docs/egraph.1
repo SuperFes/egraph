@@ -516,6 +516,16 @@ and the old slots it replaces: those
 lists, which a world atom naming no slot leaves for a new one, uninstalled once the new slot
 merges unless something left installed still needs them (emerge keeps them for
 .BR "emerge \-\-depclean" ).
+With
+.BR \-\-world ,
+or a request, only what the root sets reach through the versions the plan ends with holds an
+update back, as emerge completes its graph: a package only the replaced versions led to (one a
+meta package drops) stays installed as it is, and when the plan breaks its dependencies it is
+listed as left behind, with the installed packages that needed it and what it lacks, for
+.B remove
+to drop or
+.B select
+to keep (selected, it holds back what it needs kept).
 On the running system's root, a slot holding the running kernel's sources (where its modules'
 .I build
 link points, as

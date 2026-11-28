@@ -2759,6 +2759,144 @@ Settled settled_of(const Store& store, const Plan& plan) {
     return settled;
 }
 
+// What stays installed once the plan is done, and what it merges.
+class After {
+  public:
+    After(const Store& store EGRAPH_KEPT_BY_THIS, const Evaluated& evaluated EGRAPH_KEPT_BY_THIS,
+          const Plan& plan)
+        : store_(store), evaluated_(evaluated), moves_(store.packages.size()),
+          gone_(store.packages.size()) {
+        for (const auto& merge : plan.merges) {
+            if (merge.replaces) {
+                moves_.at(*merge.replaces) = merge.candidate;
+            }
+            merged_.push_back(merge.candidate);
+        }
+        for (const auto& each : plan.uninstalls) {
+            gone_.at(each.package) = true;
+        }
+    }
+
+    [[nodiscard]] bool changed(std::uint32_t id) const {
+        return gone_.at(id) || moves_.at(id).has_value();
+    }
+
+    // Whether node index of list, an installed package's dependency, holds after the plan.
+    [[nodiscard]] bool satisfied(std::span<const Node> list, std::size_t index) const {
+        const auto& node = element(list, index);
+        switch (node.type) {
+        case NodeType::weak_blocker:
+        case NodeType::strong_blocker:
+            return true;
+        case NodeType::atom:
+            return satisfied_atom(node);
+        case NodeType::any_of:
+        case NodeType::all_of: {
+            const bool any = node.type == NodeType::any_of;
+            bool some = false;
+            for (std::size_t child = index + 1; child < list.size(); ++child) {
+                if (element(list, child).parent != index) {
+                    continue;
+                }
+                some = true;
+                if (satisfied(list, child) == any) {
+                    return any;
+                }
+            }
+            return !any || !some;
+        }
+        }
+        return true;
+    }
+
+  private:
+    std::reference_wrapper<const Store> store_;
+    std::reference_wrapper<const Evaluated> evaluated_;
+    std::vector<std::optional<std::uint32_t>> moves_;
+    std::vector<bool> gone_;
+    std::vector<std::uint32_t> merged_;
+
+    [[nodiscard]] bool satisfied_atom(const Node& node) const {
+        const auto& store = store_.get();
+        const auto& evaluated = evaluated_.get();
+        const auto wanted = parse_atom(store.string(node.atom));
+        if (!wanted) {
+            return true;
+        }
+        for (const auto id : store.ids_in(node.matches)) {
+            if (!gone_.at(id) && !moves_.at(id)) {
+                return true;
+            }
+        }
+        return std::ranges::any_of(merged_, [&](std::uint32_t candidate) {
+            return matches(store, evaluated, evaluated.candidates.at(candidate), *wanted);
+        });
+    }
+};
+
+// The dependency as its package's dependencies print it: an atom, or a group's atoms.
+std::string dependency_text(const Store& store, std::span<const Node> list, std::size_t index) {
+    const auto& node = element(list, index);
+    if (node.type == NodeType::atom || node.type == NodeType::weak_blocker ||
+        node.type == NodeType::strong_blocker) {
+        return std::string(store.string(node.atom));
+    }
+    std::string text = node.type == NodeType::any_of ? "|| (" : "(";
+    for (std::size_t child = index + 1; child < list.size(); ++child) {
+        if (element(list, child).parent == index) {
+            text += ' ' + dependency_text(store, list, child);
+        }
+    }
+    return text + " )";
+}
+
+// The installed packages scope held that the plan, made with narrowed, no longer reaches and
+// leaves broken.
+std::vector<LeftBehind> left_behind(const Store& store, const Evaluated& evaluated,
+                                    const Plan& plan, const std::vector<bool>& scope,
+                                    const std::vector<bool>& narrowed) {
+    const After after(store, evaluated, plan);
+    std::vector<LeftBehind> left;
+    for (std::uint32_t id = 0; id < store.packages.size(); ++id) {
+        if (!scope.at(id) || narrowed.at(id) || after.changed(id)) {
+            continue;
+        }
+        LeftBehind found{.package = id, .needed_by = {}, .broken = {}};
+        const auto& pkg = store.packages.at(id);
+        for (std::uint32_t kind = 0; kind < dep_kinds.size(); ++kind) {
+            if (is_build_kind(kind)) {
+                continue;
+            }
+            const auto list = store.nodes_in(pkg.deps.at(kind));
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                if (element(list, i).parent == no_parent && !after.satisfied(list, i)) {
+                    found.broken.push_back(dependency_text(store, list, i));
+                }
+            }
+        }
+        if (found.broken.empty()) {
+            continue;
+        }
+        for (std::uint32_t other = 0; other < store.packages.size(); ++other) {
+            if (other == id || !scope.at(other) || !after.changed(other)) {
+                continue;
+            }
+            for (const auto range : store.packages.at(other).deps) {
+                const auto nodes = store.nodes_in(range);
+                if (std::ranges::any_of(nodes, [&](const Node& node) {
+                        return node.type == NodeType::atom &&
+                               std::ranges::contains(store.ids_in(node.matches), id);
+                    })) {
+                    found.needed_by.push_back(other);
+                    break;
+                }
+            }
+        }
+        left.push_back(std::move(found));
+    }
+    return left;
+}
+
 } // namespace
 
 Plan plan_updates(const Store& store, const Evaluated& evaluated, UseRebuilds rebuilds,
@@ -2782,6 +2920,8 @@ Plan plan_updates(const Store& store, const Evaluated& evaluated, UseRebuilds re
             scope.at(id) = scope.at(id) && targets.scope.at(id);
         }
         if (scope == narrowed.scope) {
+            settled.left = left_behind(store, settled.evaluated_or(evaluated), settled,
+                                       targets.scope, narrowed.scope);
             return settled;
         }
         narrowed.scope = std::move(scope);
