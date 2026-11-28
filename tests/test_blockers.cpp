@@ -471,3 +471,41 @@ TEST_CASE("only the masked installed packages in emerge's graph are warned of") 
     CHECK(masked({}, egraph::Hidden::license)(false) ==
           std::vector<std::string>{"app-misc/other-1"});
 }
+
+TEST_CASE("what only the versions a plan replaces led to holds no update back") {
+    // meta-2 drops x11 and login, and ws-2 blocks login; x11 (with no newer version) pins lib-1
+    // and pulls sensors in, which pins base-1, and base-2 blocks it.
+    const std::vector<Installed> installed{
+        {.cpv = "kde/meta-1", .deps = {{"RDEPEND", "kde/x11 kde/login kde/ws"}}},
+        {.cpv = "kde/x11-1", .deps = {{"RDEPEND", "=kde/lib-1* qt/sensors"}}},
+        {.cpv = "kde/login-1", .deps = {{"RDEPEND", "kde/x11"}}},
+        {.cpv = "kde/ws-1", .deps = {{"RDEPEND", "=kde/lib-1*"}}},
+        {.cpv = "kde/lib-1"},
+        {.cpv = "qt/base-1"},
+        {.cpv = "qt/sensors-1", .deps = {{"RDEPEND", "~qt/base-1"}}}};
+    const std::vector<Available> available{
+        {.cpv = "kde/meta-1", .deps = {{"RDEPEND", "kde/x11 kde/login kde/ws"}}},
+        {.cpv = "kde/meta-2", .deps = {{"RDEPEND", "kde/ws"}}},
+        {.cpv = "kde/x11-1", .deps = {{"RDEPEND", "=kde/lib-1* qt/sensors"}}},
+        {.cpv = "kde/login-1", .deps = {{"RDEPEND", "kde/x11"}}},
+        {.cpv = "kde/ws-1", .deps = {{"RDEPEND", "=kde/lib-1*"}}},
+        {.cpv = "kde/ws-2", .deps = {{"RDEPEND", "=kde/lib-2* !kde/login"}}},
+        {.cpv = "kde/lib-1"},
+        {.cpv = "kde/lib-2", .deps = {{"RDEPEND", ">=qt/base-2"}}},
+        {.cpv = "qt/base-1"},
+        {.cpv = "qt/base-2", .deps = {{"RDEPEND", "!<qt/sensors-2"}}},
+        {.cpv = "qt/sensors-1", .deps = {{"RDEPEND", "~qt/base-1"}}},
+        {.cpv = "qt/sensors-2", .deps = {{"RDEPEND", "~qt/base-2"}}}};
+    // Every installed package in scope, as depclean keeps them before the plan.
+    auto targets = world(true);
+    targets.scope.assign(installed.size(), true);
+    CHECK(outcome(make_system(installed, available, {"kde/meta"}), targets) ==
+          std::vector<std::string>{
+              "merge kde/meta-2", "merge kde/ws-2", "merge kde/lib-2", "merge qt/base-2",
+              "uninstall kde/login-1: kde/ws-2 !kde/login kde/login-1",
+              "uninstall qt/sensors-1: qt/base-2 !<qt/sensors-2 qt/sensors-1"});
+    // Selected, x11 stays in the graph, and so does its hold on lib.
+    const auto with_x11 = make_system(installed, available, {"kde/meta", "kde/x11"});
+    const auto selected = outcome(with_x11, targets);
+    CHECK(std::ranges::find(selected, "merge kde/lib-2") == selected.end());
+}

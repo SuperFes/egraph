@@ -1062,6 +1062,51 @@ SCENARIOS = {
             "app-misc/flagged-1": {"EAPI": "8", "IUSE": "foo", "USE": ""},
         },
     },
+    # Holders only the versions a plan replaces lead to: meta-2 drops x11 and login, ws-2 blocks
+    # login, and x11 (with no newer version) pins lib-1 and pulls in sensors, which pins base-1
+    # and base-2 blocks. emerge's graph leaves x11 behind and uninstalls login and sensors.
+    "dropped": {
+        "bounded": True,
+        "world": ["kde-plasma/meta"],
+        "ebuilds": {
+            "kde-plasma/meta-1": {
+                "EAPI": "8",
+                "RDEPEND": "kde-plasma/x11 kde-plasma/login kde-plasma/ws",
+            },
+            "kde-plasma/meta-2": {"EAPI": "8", "RDEPEND": "kde-plasma/ws"},
+            "kde-plasma/x11-1": {
+                "EAPI": "8",
+                "RDEPEND": "=kde-plasma/lib-1* dev-qt/sensors",
+            },
+            "kde-plasma/login-1": {"EAPI": "8", "RDEPEND": "kde-plasma/x11"},
+            "kde-plasma/ws-1": {"EAPI": "8", "RDEPEND": "=kde-plasma/lib-1*"},
+            "kde-plasma/ws-2": {
+                "EAPI": "8",
+                "RDEPEND": "=kde-plasma/lib-2* !kde-plasma/login",
+            },
+            "kde-plasma/lib-1": {"EAPI": "8"},
+            "kde-plasma/lib-2": {"EAPI": "8", "RDEPEND": ">=dev-qt/base-2"},
+            "dev-qt/base-1": {"EAPI": "8"},
+            "dev-qt/base-2": {"EAPI": "8", "RDEPEND": "!<dev-qt/sensors-2"},
+            "dev-qt/sensors-1": {"EAPI": "8", "RDEPEND": "~dev-qt/base-1"},
+            "dev-qt/sensors-2": {"EAPI": "8", "RDEPEND": "~dev-qt/base-2"},
+        },
+        "installed": {
+            "kde-plasma/meta-1": {
+                "EAPI": "8",
+                "RDEPEND": "kde-plasma/x11 kde-plasma/login kde-plasma/ws",
+            },
+            "kde-plasma/x11-1": {
+                "EAPI": "8",
+                "RDEPEND": "=kde-plasma/lib-1* dev-qt/sensors",
+            },
+            "kde-plasma/login-1": {"EAPI": "8", "RDEPEND": "kde-plasma/x11"},
+            "kde-plasma/ws-1": {"EAPI": "8", "RDEPEND": "=kde-plasma/lib-1*"},
+            "kde-plasma/lib-1": {"EAPI": "8"},
+            "dev-qt/base-1": {"EAPI": "8"},
+            "dev-qt/sensors-1": {"EAPI": "8", "RDEPEND": "~dev-qt/base-1"},
+        },
+    },
     # Blockers emerge cannot resolve: a weak one on a package @world selects, or a merge needs, or
     # a || takes first; any strong one on a package staying installed, or on the version its own
     # merge replaces; one between two merges; an installed package's against a merge, its holder

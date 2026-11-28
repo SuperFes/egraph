@@ -4,8 +4,10 @@
 #include "query.hpp"
 #include "store.hpp"
 
+#include <cstdint>
 #include <expected>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -61,5 +63,19 @@ using Sets = std::map<std::string, GivenSet, std::less<>>;
 // alternative of each || emerge takes: one already in the graph, else installed, else visible.
 [[nodiscard]] std::vector<bool> request_reach(const Store& store, const Evaluated& evaluated,
                                               const Request& request);
+
+// What a plan settled on, for settled_reach: per installed package, by id, the candidate that
+// replaces it (none when it stays as it is), and the candidates merged new in their slot.
+struct Settled {
+    std::vector<std::optional<std::uint32_t>> moves;
+    std::vector<std::uint32_t> added;
+};
+
+// request_reach through the versions a plan ends with rather than each package's update, as
+// emerge completes its graph once it has picked them: an installed package follows the merge
+// replacing it, else its own dependencies, and an atom takes the best merge it matches before
+// the best visible version.
+[[nodiscard]] std::vector<bool> settled_reach(const Store& store, const Evaluated& evaluated,
+                                              const Request& request, const Settled& settled);
 
 } // namespace egraph
