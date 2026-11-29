@@ -1073,7 +1073,7 @@ SCENARIOS = {
                 "EAPI": "8",
                 "RDEPEND": "kde-plasma/x11 kde-plasma/login kde-plasma/ws",
             },
-            "kde-plasma/meta-2": {"EAPI": "8", "RDEPEND": "kde-plasma/ws"},
+            "kde-plasma/meta-2": {"EAPI": "8", "RDEPEND": ">=kde-plasma/ws-2"},
             "kde-plasma/x11-1": {
                 "EAPI": "8",
                 "RDEPEND": "=kde-plasma/lib-1* dev-qt/sensors",

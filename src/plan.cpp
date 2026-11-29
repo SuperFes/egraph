@@ -2901,38 +2901,41 @@ std::vector<LeftBehind> left_behind(const Store& store, const Evaluated& evaluat
 
 Plan plan_updates(const Store& store, const Evaluated& evaluated, UseRebuilds rebuilds,
                   const Targets& targets) {
-    auto plan = plan_once(store, evaluated, rebuilds, targets);
-    if (!targets.roots || !targets.deep || targets.scope.empty()) {
-        return plan;
+    if (!targets.roots || targets.scope.empty()) {
+        return plan_once(store, evaluated, rebuilds, targets);
     }
     // The scope is what the installed packages lead to; emerge completes its graph through the
     // versions it ends with, so what only a replaced version led to weighs nothing, and holds
-    // nothing back. Planned again until what the plan reaches is its scope; a plan that never
-    // settles keeps the first.
+    // nothing back. Like emerge, which takes the newest versions first, it starts from what the
+    // roots reach through them, and is planned again until what the plan reaches is its scope;
+    // a plan that never settles is made with the whole scope.
     constexpr int rounds = 8;
     const auto roots = roots_of(store, evaluated, targets);
     auto narrowed = targets;
-    auto settled = plan;
-    for (int round = 0; round < rounds; ++round) {
-        auto scope = settled_reach(store, settled.evaluated_or(evaluated), roots,
-                                   settled_of(store, settled));
+    const auto narrow = [&](std::vector<bool> scope) {
         for (std::size_t id = 0; id < scope.size(); ++id) {
             scope.at(id) = scope.at(id) && targets.scope.at(id);
         }
+        return scope;
+    };
+    narrowed.scope = narrow(request_reach(store, evaluated, roots));
+    for (int round = 0; round < rounds; ++round) {
+        if (!targets.reach.empty()) {
+            for (std::size_t id = 0; id < narrowed.reach.size(); ++id) {
+                narrowed.reach.at(id) = targets.reach.at(id) && narrowed.scope.at(id);
+            }
+        }
+        auto settled = plan_once(store, evaluated, rebuilds, narrowed);
+        auto scope = narrow(settled_reach(store, settled.evaluated_or(evaluated), roots,
+                                          settled_of(store, settled)));
         if (scope == narrowed.scope) {
             settled.left = left_behind(store, settled.evaluated_or(evaluated), settled,
                                        targets.scope, narrowed.scope);
             return settled;
         }
         narrowed.scope = std::move(scope);
-        if (!targets.reach.empty()) {
-            for (std::size_t id = 0; id < narrowed.reach.size(); ++id) {
-                narrowed.reach.at(id) = targets.reach.at(id) && narrowed.scope.at(id);
-            }
-        }
-        settled = plan_once(store, evaluated, rebuilds, narrowed);
     }
-    return plan;
+    return plan_once(store, evaluated, rebuilds, targets);
 }
 
 } // namespace egraph

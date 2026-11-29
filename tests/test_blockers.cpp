@@ -527,3 +527,31 @@ TEST_CASE("what only the versions a plan replaces led to holds no update back") 
         egraph::plan_updates(with_x11.store, with_x11.evaluated, egraph::UseRebuilds::none, targets)
             .left.empty());
 }
+
+TEST_CASE("a hold only a dropped package makes keeps no update from dropping it") {
+    // meta-2 needs ws-2, which needs lib-2, which x11 holds back while meta-1 keeps x11: planned
+    // from what is installed, meta stays and so does x11. emerge takes meta-2 first.
+    const std::vector<Installed> installed{
+        {.cpv = "kde/meta-1", .deps = {{"RDEPEND", "kde/x11 kde/ws"}}},
+        {.cpv = "kde/x11-1", .deps = {{"RDEPEND", "=kde/lib-1*"}}},
+        {.cpv = "kde/ws-1", .deps = {{"RDEPEND", "=kde/lib-1*"}}},
+        {.cpv = "kde/lib-1"}};
+    const std::vector<Available> available{
+        {.cpv = "kde/meta-1", .deps = {{"RDEPEND", "kde/x11 kde/ws"}}},
+        {.cpv = "kde/meta-2", .deps = {{"RDEPEND", ">=kde/ws-2"}}},
+        {.cpv = "kde/x11-1", .deps = {{"RDEPEND", "=kde/lib-1*"}}},
+        {.cpv = "kde/ws-1", .deps = {{"RDEPEND", "=kde/lib-1*"}}},
+        {.cpv = "kde/ws-2", .deps = {{"RDEPEND", "=kde/lib-2*"}}},
+        {.cpv = "kde/lib-1"},
+        {.cpv = "kde/lib-2"}};
+    auto targets = world(true);
+    targets.scope.assign(installed.size(), true);
+    const auto system = make_system(installed, available, {"kde/meta"});
+    CHECK(outcome(system, targets) ==
+          std::vector<std::string>{"merge kde/meta-2", "merge kde/ws-2", "merge kde/lib-2"});
+    const auto plan =
+        egraph::plan_updates(system.store, system.evaluated, egraph::UseRebuilds::none, targets);
+    REQUIRE(plan.left.size() == 1);
+    CHECK(system.store.string(system.store.packages.at(plan.left.front().package).cpv) ==
+          "kde/x11-1");
+}
