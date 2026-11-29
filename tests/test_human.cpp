@@ -932,8 +932,9 @@ TEST_CASE("what a plan leaves behind is named with what led to it and what it la
           "Left behind\n"
           "! a/x11-1  no longer needed by a/meta-1 a/login-1\n"
           "    needs =a/lib-1* a/sensors\n"
-          "    egraph remove a/x11 drops it; egraph select a/x11 keeps it and holds back what it "
-          "needs kept\n"
+          "    after it, egraph remove a/x11 drops it; egraph select a/x11 keeps it and holds back "
+          "what "
+          "it needs kept\n"
           "emerge leaves them installed with what they need gone; depclean removes them\n"
           "\n"
           "1 upgrade\n");

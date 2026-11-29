@@ -1723,10 +1723,11 @@ void human_updates(std::ostream& out, std::span<const std::string> records, cons
                     << '\n';
             }
             out << "    "
-                << paint(std::format("egraph remove {} drops it; egraph select {} keeps it "
-                                     "and holds back what it needs kept",
-                                     cp, cp),
-                         Tone::note)
+                << paint(
+                       std::format("after it, egraph remove {} drops it; egraph select {} keeps it "
+                                   "and holds back what it needs kept",
+                                   cp, cp),
+                       Tone::note)
                 << '\n';
         }
         out << paint("emerge leaves them installed with what they need gone; depclean removes them",
