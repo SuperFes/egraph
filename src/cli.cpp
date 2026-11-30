@@ -5268,6 +5268,11 @@ class NotifyWorld {
 
     std::expected<void, std::string> close(std::uint32_t id) { return bus_.close(id); }
 
+    bool replaced() { return self_.due(std::chrono::steady_clock::now()); }
+    [[nodiscard]] std::optional<std::chrono::milliseconds> settling() const {
+        return self_.wait(std::chrono::steady_clock::now());
+    }
+
     std::string restart() {
         const std::string name{notify_bus_name};
         if (const auto released = bus_.release(name); !released) {
@@ -5327,18 +5332,12 @@ class NotifyWorld {
         if (!children_.empty()) {
             timeout = std::min(timeout.value_or(reaping), reaping);
         }
-        if (const auto settling = self_.wait(std::chrono::steady_clock::now())) {
-            timeout = std::min(timeout.value_or(*settling), *settling);
-        }
         const auto woken = watcher_->wait(timeout, bus_.pollable());
         if (!woken) {
             return std::unexpected(woken.error().message());
         }
         if (woken->stop) {
             return NotifyWake{.stop = true};
-        }
-        if (self_.due(std::chrono::steady_clock::now())) {
-            return NotifyWake{.replaced = true};
         }
         return bus_.events().transform(
             [](std::vector<bus::Event> found) { return NotifyWake{.events = std::move(found)}; });

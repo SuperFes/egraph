@@ -96,7 +96,25 @@ std::expected<void, std::string> keep_fresh(RefreshFn refresh, WatchFn watch, St
         if (refreshed && stale()) {
             debounce.changed(now());
         }
+        // Whether the executable, replaced, ran again over this process.
+        const auto restarted = [&] {
+            if (!self.due(now())) {
+                return false;
+            }
+            log << "egraph: watch: restarting, as its executable was replaced\n";
+            const auto failed = self.restart();
+            if (failed.empty()) {
+                return true;
+            }
+            log << "egraph: watch: cannot restart, so keeps running: " << failed << '\n';
+            return false;
+        };
         while (!due) {
+            // Also once the watcher is up and before each wait: a replacement while a refresh
+            // ran, between two watchers, leaves no event to wake one.
+            if (restarted()) {
+                return {};
+            }
             auto timeout = debounce.wait(now());
             if (const auto again = tick(now())) {
                 timeout = timeout ? std::min(*timeout, *again) : *again;
@@ -119,13 +137,8 @@ std::expected<void, std::string> keep_fresh(RefreshFn refresh, WatchFn watch, St
             if (woken->changed) {
                 debounce.changed(now());
             }
-            if (self.due(now())) {
-                log << "egraph: watch: restarting, as its executable was replaced\n";
-                const auto failed = self.restart();
-                if (failed.empty()) {
-                    return {};
-                }
-                log << "egraph: watch: cannot restart, so keeps running: " << failed << '\n';
+            if (restarted()) {
+                return {};
             }
             due = debounce.due(now()) || (retrying && now() >= retry);
         }

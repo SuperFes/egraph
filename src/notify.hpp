@@ -6,6 +6,7 @@
 #include "bus.hpp"
 #include "notices.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -101,25 +102,26 @@ struct NotifyView {
     std::vector<Notified> notified;
 };
 
-// What a wait of the notify loop's ended with: a stop asked, what happened on the bus, or the
-// executable replaced.
+// What a wait of the notify loop's ended with: a stop asked, or what happened on the bus.
 struct NotifyWake {
     bool stop = false;
     std::vector<bus::Event> events{};
-    bool replaced = false;
 };
 
 // Keeps one summary notification of the notices up until a stop is asked: posted for notices new
 // since the last summary or put off until now, in place of the one still up; closed when none is
 // left; its actions done on the notices it carries. The world gives:
 //   now() -> Seconds
-//   view() -> NotifyView, as it is now
+//   view() -> NotifyView, as it is now, watching from then on what wait() wakes for (the
+//     executable's directory among it)
 //   post(const bus::Notification&) -> std::expected<std::uint32_t, std::string>, the id
 //   close(std::uint32_t) -> std::expected<void, std::string>
 //   remember(std::span<const Notified>) -> std::expected<void, std::string>
 //   act(SummaryAction, std::span<const Notice>) -> std::expected<void, std::string>
 //   wait(std::optional<std::chrono::milliseconds>) -> std::expected<NotifyWake, std::string>,
 //     until something may have changed, the time passes, or a stop is asked.
+//   replaced() -> bool, whether the executable was replaced and the new file has settled
+//   settling() -> std::optional<std::chrono::milliseconds>, until a replacement seen settles
 //   restart() -> std::string, why the executable could not be run again over this process
 //     (empty only from a fake that did, which ends the loop).
 // The summary is taken down and forgotten before a restart, so the new process posts it again.
@@ -157,18 +159,9 @@ std::expected<void, std::string> keep_notified(World& world, std::ostream& log) 
                 logged(world.remember(notified_now(view.shown, now)));
             }
         }
-        const auto due = next_due(view.set_aside, now);
-        const auto woken = world.wait(due.transform([now](Seconds at) {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(at - now);
-        }));
-        if (!woken) {
-            return std::unexpected(woken.error());
-        }
-        if (woken->stop) {
-            take_down();
-            return {};
-        }
-        if (woken->replaced) {
+        // Looked at once view() watches and before the wait: a replacement between two watches
+        // leaves no event to wake one.
+        if (world.replaced()) {
             take_down();
             logged(world.remember({}));
             log << "egraph: notify: restarting, as its executable was replaced\n";
@@ -178,6 +171,20 @@ std::expected<void, std::string> keep_notified(World& world, std::ostream& log) 
             }
             log << "egraph: notify: cannot restart, so keeps running: " << failed << '\n';
             continue;
+        }
+        auto timeout = next_due(view.set_aside, now).transform([now](Seconds at) {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(at - now);
+        });
+        if (const auto settling = world.settling()) {
+            timeout = std::min(timeout.value_or(*settling), *settling);
+        }
+        const auto woken = world.wait(timeout);
+        if (!woken) {
+            return std::unexpected(woken.error());
+        }
+        if (woken->stop) {
+            take_down();
+            return {};
         }
         for (const auto& event : woken->events) {
             if (!posted || event.id != *posted) {
