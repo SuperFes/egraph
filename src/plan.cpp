@@ -15,6 +15,7 @@
 #include <format>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -23,6 +24,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace egraph {
 
@@ -30,6 +32,15 @@ namespace {
 
 const Node& element(std::span<const Node> nodes, std::size_t index) {
     return nodes.subspan(index, 1).front();
+}
+
+bool in_any_of(std::span<const Node> list, std::size_t node) {
+    for (auto at = element(list, node).parent; at != no_parent; at = element(list, at).parent) {
+        if (element(list, at).type == NodeType::any_of) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Where a slot is taken: by cp and slot, both as the tables spell them.
@@ -1651,15 +1662,6 @@ class Planner {
         return false;
     }
 
-    static bool in_any_of(std::span<const Node> list, std::size_t node) {
-        for (auto at = element(list, node).parent; at != no_parent; at = element(list, at).parent) {
-            if (element(list, at).type == NodeType::any_of) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // Whether another merge's dependency outside any || matches the update of installed package
     // replaced: emerge pulls the update in for that merge whatever a || preferred.
     [[nodiscard]] bool pulled_by_merge(std::uint32_t replaced) {
@@ -2286,6 +2288,108 @@ class Planner {
     }
 };
 
+// A level no cycle breaking reaches.
+constexpr int never_dropped = 8;
+
+// emerge breaks a cycle by dropping waits one level of DepPrioritySatisfiedRange at a time,
+// satisfied meaning an installed package matches the atom: the level that first drops a wait
+// by a dependency of kind. An unsatisfied build-time one never goes, nor an unsatisfied
+// run-time one on a slot operator. emerge waits for a ||'s member only as it chooses it, so
+// the last level drops any.
+int drop_level(std::string_view kind, bool satisfied, bool slot_operator, bool any_of) {
+    int level = 0;
+    if (kind == "PDEPEND") {
+        level = satisfied ? 2 : 3;
+    } else if (kind == "RDEPEND" || kind == "IDEPEND") {
+        level = satisfied ? 4 : (slot_operator ? never_dropped : 7);
+    } else {
+        level = !satisfied ? never_dropped : (slot_operator ? 6 : 5);
+    }
+    return any_of ? std::min(level, never_dropped - 1) : level;
+}
+
+// Of the merges not placed, those in a strongly connected component of the ordering waits
+// that waits for no merge left outside it: a cycle holding back whatever waits for it.
+std::vector<bool> held_cycles(const std::vector<std::map<std::uint32_t, WaitKinds>>& needs,
+                              const std::vector<bool>& placed) {
+    const auto count = needs.size();
+    std::vector<std::vector<std::uint32_t>> out(count);
+    for (std::size_t merge = 0; merge < count; ++merge) {
+        if (placed.at(merge)) {
+            continue;
+        }
+        for (const auto& [other, kinds] : needs.at(merge)) {
+            if (!placed.at(other) && ordering(kinds)) {
+                out.at(merge).push_back(other);
+            }
+        }
+    }
+    // Tarjan's, iteratively.
+    constexpr auto unvisited = std::numeric_limits<std::uint32_t>::max();
+    std::vector<std::uint32_t> index(count, unvisited);
+    std::vector<std::uint32_t> low(count, 0);
+    std::vector<std::uint32_t> component(count, unvisited);
+    std::vector<bool> on_stack(count, false);
+    std::vector<std::uint32_t> stack;
+    std::vector<std::pair<std::uint32_t, std::size_t>> frames;
+    std::uint32_t next = 0;
+    std::uint32_t components = 0;
+    const auto visit = [&](std::uint32_t merge) {
+        index.at(merge) = low.at(merge) = next++;
+        stack.push_back(merge);
+        on_stack.at(merge) = true;
+        frames.emplace_back(merge, 0);
+    };
+    for (std::uint32_t root = 0; root < count; ++root) {
+        if (placed.at(root) || index.at(root) != unvisited) {
+            continue;
+        }
+        visit(root);
+        while (!frames.empty()) {
+            const auto [merge, edge] = frames.back();
+            if (edge < out.at(merge).size()) {
+                frames.back().second = edge + 1;
+                const auto other = out.at(merge).at(edge);
+                if (index.at(other) == unvisited) {
+                    visit(other);
+                } else if (on_stack.at(other)) {
+                    low.at(merge) = std::min(low.at(merge), index.at(other));
+                }
+                continue;
+            }
+            frames.pop_back();
+            if (!frames.empty()) {
+                const auto parent = frames.back().first;
+                low.at(parent) = std::min(low.at(parent), low.at(merge));
+            }
+            if (low.at(merge) == index.at(merge)) {
+                for (bool more = true; more;) {
+                    const auto member = stack.back();
+                    stack.pop_back();
+                    on_stack.at(member) = false;
+                    component.at(member) = components;
+                    more = member != merge;
+                }
+                ++components;
+            }
+        }
+    }
+    std::vector<bool> leaf(components, true);
+    for (std::size_t merge = 0; merge < count; ++merge) {
+        for (const auto other : out.at(merge)) {
+            if (component.at(other) != component.at(merge)) {
+                leaf.at(component.at(merge)) = false;
+            }
+        }
+    }
+    std::vector<bool> held(count, false);
+    for (std::size_t merge = 0; merge < count; ++merge) {
+        held.at(merge) =
+            !placed.at(merge) && !out.at(merge).empty() && leaf.at(component.at(merge));
+    }
+    return held;
+}
+
 // Sets plan.order and each merge's waits.
 void order_merges(const Store& store, const Evaluated& evaluated, Plan& plan) {
     const auto count = static_cast<std::uint32_t>(plan.merges.size());
@@ -2296,22 +2400,26 @@ void order_merges(const Store& store, const Evaluated& evaluated, Plan& plan) {
     for (std::uint32_t merge = 0; merge < count; ++merge) {
         by_cp[std::string(evaluated.string(candidate(merge).cp))].push_back(merge);
     }
+    // Map nodes stay put as others are added, so the references handed out hold.
     std::map<std::string, std::optional<Atom>, std::less<>> atoms;
-    // The merges other than self an atom matches.
-    const auto matching = [&](std::string_view text, std::optional<std::uint32_t> self) {
-        auto parsed = atoms.find(text);
-        if (parsed == atoms.end()) {
+    const auto parsed = [&](std::string_view text) -> const std::optional<Atom>& {
+        auto found = atoms.find(text);
+        if (found == atoms.end()) {
             auto atom = parse_atom(text);
             if (atom && atom->slot_operator) {
                 atom->sub_slot.reset();
             }
-            parsed = atoms
-                         .emplace(std::string(text),
-                                  atom ? std::optional{std::move(*atom)} : std::nullopt)
-                         .first;
+            found = atoms
+                        .emplace(std::string(text),
+                                 atom ? std::optional{std::move(*atom)} : std::nullopt)
+                        .first;
         }
+        return found->second;
+    };
+    // The merges other than self an atom matches.
+    const auto matching = [&](std::string_view text, std::optional<std::uint32_t> self) {
         std::vector<std::uint32_t> found;
-        const auto& atom = parsed->second;
+        const auto& atom = parsed(text);
         if (!atom) {
             return found;
         }
@@ -2324,21 +2432,33 @@ void order_merges(const Store& store, const Evaluated& evaluated, Plan& plan) {
         }
         return found;
     };
-    // The merges each one waits for, with the kinds it does by.
+    // The merges each one waits for, with the kinds it does by, and the level a cycle drops
+    // each wait at: the highest of its dependencies'.
     std::vector<std::map<std::uint32_t, WaitKinds>> needs(count);
+    std::vector<std::map<std::uint32_t, int>> drop(count);
     for (std::uint32_t merge = 0; merge < count; ++merge) {
         for (std::uint32_t kind = 0; kind < dep_kinds.size(); ++kind) {
             const auto name = dep_kinds.at(kind);
-            for (const auto& node : evaluated.nodes_in(candidate(merge).deps.at(kind))) {
+            const auto list = evaluated.nodes_in(candidate(merge).deps.at(kind));
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                const auto& node = element(list, i);
                 if (node.type != NodeType::atom) {
                     continue;
                 }
-                for (const auto other : matching(evaluated.string(node.atom), merge)) {
+                const auto text = evaluated.string(node.atom);
+                const auto& atom = parsed(text);
+                const bool satisfied = !evaluated.ids_in(node.matches).empty();
+                const bool any_of = in_any_of(list, i);
+                const auto level = drop_level(name, satisfied, atom && atom->slot_operator, any_of);
+                for (const auto other : matching(text, merge)) {
                     auto& kinds = needs.at(merge)[other];
                     kinds.build = kinds.build || is_build_kind(kind);
                     kinds.install = kinds.install || name == "IDEPEND";
                     kinds.run = kinds.run || name == "RDEPEND";
                     kinds.post = kinds.post || name == "PDEPEND";
+                    kinds.hard = kinds.hard || (is_build_kind(kind) && !satisfied && !any_of);
+                    auto& dropped = drop.at(merge)[other];
+                    dropped = std::max(dropped, level);
                 }
             }
         }
@@ -2406,10 +2526,6 @@ void order_merges(const Store& store, const Evaluated& evaluated, Plan& plan) {
     }
     // Only a run-time dependency holds it back.
     const auto run_only = [](const WaitKinds& kinds) { return !kinds.build && !kinds.install; };
-    // Only a PDEPEND, which emerge's cycles drop first.
-    const auto post_only = [](const WaitKinds& kinds) {
-        return kinds.post && !kinds.build && !kinds.install && !kinds.run;
-    };
     // emerge has every merge wait for libc (virtual/libc's provider): it goes first, with what
     // it waits for.
     std::vector<bool> libc(count);
@@ -2453,35 +2569,52 @@ void order_merges(const Store& store, const Evaluated& evaluated, Plan& plan) {
     }
     std::vector<bool> placed(count);
     while (plan.order.size() < count) {
-        // Ready first, then ready but for waits through installed packages, then but for
-        // PDEPEND's waits, then but for run-time ones, then the fewest waits left; libc first
-        // among them, then plan order.
-        std::optional<std::tuple<int, bool, std::size_t, std::size_t, std::uint32_t>> best;
+        // A merge whose waits are all placed: one with none through installed packages first,
+        // then libc's, then plan order.
+        std::optional<std::tuple<bool, bool, std::uint32_t>> ready;
         for (std::uint32_t merge = 0; merge < count; ++merge) {
             if (placed.at(merge)) {
                 continue;
             }
-            std::size_t build = 0;
-            std::size_t all = 0;
-            std::size_t post = 0;
+            bool waiting = false;
             bool through = false;
             for (const auto& [other, kinds] : needs.at(merge)) {
-                if (placed.at(other)) {
-                    continue;
+                if (!placed.at(other)) {
+                    waiting = waiting || ordering(kinds);
+                    through = through || kinds.through;
                 }
-                if (ordering(kinds)) {
-                    ++all;
-                    build += run_only(kinds) ? 0U : 1U;
-                    post += post_only(kinds) ? 1U : 0U;
-                }
-                through = through || kinds.through;
             }
-            const std::tuple key{all == 0 && !through ? 0
-                                 : all == 0           ? 1
-                                 : all == post        ? 2
-                                 : build == 0         ? 3
-                                                      : 4,
-                                 !early.at(merge), build, all, merge};
+            const std::tuple key{through, !early.at(merge), merge};
+            if (!waiting && (!ready || key < *ready)) {
+                ready = key;
+            }
+        }
+        if (ready) {
+            placed.at(std::get<2>(*ready)) = true;
+            plan.order.push_back(std::get<2>(*ready));
+            continue;
+        }
+        // Each merge left waits for another: break a cycle that holds the rest back, at the
+        // merge whose waits left emerge drops soonest; then libc's, the fewest build-time
+        // waits, the fewest waits, plan order. Only a merge in such a cycle, as dropping the
+        // wait of one that is not breaks nothing.
+        const auto held = held_cycles(needs, placed);
+        std::optional<std::tuple<int, bool, std::size_t, std::size_t, std::uint32_t>> best;
+        for (std::uint32_t merge = 0; merge < count; ++merge) {
+            if (!held.at(merge)) {
+                continue;
+            }
+            int level = 0;
+            std::size_t build = 0;
+            std::size_t all = 0;
+            for (const auto& [other, kinds] : needs.at(merge)) {
+                if (!placed.at(other) && ordering(kinds)) {
+                    level = std::max(level, drop.at(merge).at(other));
+                    build += run_only(kinds) ? 0U : 1U;
+                    ++all;
+                }
+            }
+            const std::tuple key{level, !early.at(merge), build, all, merge};
             if (!best || key < *best) {
                 best = key;
             }
@@ -2489,9 +2622,8 @@ void order_merges(const Store& store, const Evaluated& evaluated, Plan& plan) {
         if (!best) {
             break;
         }
-        const auto merge = std::get<4>(*best);
-        placed.at(merge) = true;
-        plan.order.push_back(merge);
+        placed.at(std::get<4>(*best)) = true;
+        plan.order.push_back(std::get<4>(*best));
     }
     // Every later merge waits for a libc merged before it, but for a rebuild of the installed
     // version and the other libcs.

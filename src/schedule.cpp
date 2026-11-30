@@ -63,6 +63,12 @@ bool Schedule::dependent(std::size_t step) const {
         }
     };
     follow(start);
+    // emerge passes over a merge queued after this one, trusting the order to have it there
+    // only by a wait a cycle may drop; one this build needs merged first it never may.
+    std::vector<bool> hard(merges.size(), false);
+    for (const auto& wait : merges.at(start).waits) {
+        hard.at(wait.merge) = hard.at(wait.merge) || wait.kinds.hard;
+    }
     while (!stack.empty()) {
         const auto merge = stack.back();
         stack.pop_back();
@@ -71,7 +77,8 @@ bool Schedule::dependent(std::size_t step) const {
         }
         seen.at(merge) = true;
         const auto other = step_of_merge_.at(merge);
-        const bool later = other != no_step && other > step && states_.at(other) == State::queued;
+        const bool later = other != no_step && other > step && states_.at(other) == State::queued &&
+                           !hard.at(merge);
         if (other != no_step && !finished_with(states_.at(other)) && !later) {
             return true;
         }

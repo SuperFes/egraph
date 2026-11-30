@@ -1405,6 +1405,44 @@ SCENARIOS = {
             "virtual/libc-1": {"EAPI": "8", "RDEPEND": "sys-libs/glibc"},
         },
     },
+    # Qt's shape: lang needs base's exact version, which nothing installed satisfies, and base
+    # blocks the older lang; c and d need each other to build, base needs c, so the order is
+    # stuck until their cycle breaks, and it must not break ahead of lang's wait.
+    "hard-waits": {
+        "world": ["app-misc/lang"],
+        "ebuilds": {
+            "app-misc/lang-1": {
+                "EAPI": "8",
+                "DEPEND": "~dev-qt/base-1",
+                "RDEPEND": "~dev-qt/base-1",
+            },
+            "app-misc/lang-2": {
+                "EAPI": "8",
+                "DEPEND": "~dev-qt/base-2",
+                "RDEPEND": "~dev-qt/base-2",
+            },
+            "dev-qt/base-1": {"EAPI": "8", "DEPEND": "dev-libs/c"},
+            "dev-qt/base-2": {
+                "EAPI": "8",
+                "DEPEND": "dev-libs/c",
+                "RDEPEND": "!<app-misc/lang-2",
+            },
+            "dev-libs/c-1": {"EAPI": "8", "DEPEND": "dev-libs/d"},
+            "dev-libs/c-2": {"EAPI": "8", "DEPEND": "dev-libs/d"},
+            "dev-libs/d-1": {"EAPI": "8", "DEPEND": "dev-libs/c"},
+            "dev-libs/d-2": {"EAPI": "8", "DEPEND": "dev-libs/c"},
+        },
+        "installed": {
+            "app-misc/lang-1": {
+                "EAPI": "8",
+                "DEPEND": "~dev-qt/base-1",
+                "RDEPEND": "~dev-qt/base-1",
+            },
+            "dev-qt/base-1": {"EAPI": "8", "DEPEND": "dev-libs/c"},
+            "dev-libs/c-1": {"EAPI": "8", "DEPEND": "dev-libs/d"},
+            "dev-libs/d-1": {"EAPI": "8", "DEPEND": "dev-libs/c"},
+        },
+    },
     # -uD goes into what the versions replacing installed ones depend on: an orphan only a new
     # version depends on, not what only the replaced one did, and one alternative of a ||.
     "deep-scope": {

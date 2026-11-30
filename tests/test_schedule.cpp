@@ -151,6 +151,18 @@ TEST_CASE("a build waits for the merges it reaches, but those after it") {
     build(schedule, 3);
 }
 
+TEST_CASE("a build-time wait nothing installed satisfies holds a build back, though after it") {
+    // 0 needs 1, after it, to build, and only 1 satisfies it.
+    auto [plan, steps] = planned({{1}, {}});
+    plan.merges.at(0).waits.at(0).kinds = {.build = true, .hard = true};
+    egraph::Schedule schedule{plan, steps, std::nullopt};
+    build(schedule, 1);
+    CHECK(schedule.next_build() == std::nullopt);
+    schedule.build_finished(1, true);
+    merge(schedule, 1);
+    build(schedule, 0);
+}
+
 TEST_CASE("a merge waited for through a merge already done still holds a build back") {
     // 2 waits for 1, done, which waits for 0, not yet.
     auto [plan, steps] = planned({{}, {}, {1}});

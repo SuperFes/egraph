@@ -45,6 +45,10 @@ struct WaitKinds {
     // Reached through installed packages that stay, as emerge's scheduler waits for any merge
     // its graph leads to.
     bool through = false;
+    // A DEPEND or BDEPEND outside any || that nothing installed satisfies: only this merge
+    // can, so it merges before the build, and no cycle drops it (emerge's unsatisfied
+    // buildtime priority).
+    bool hard = false;
     auto operator<=>(const WaitKinds&) const = default;
 };
 

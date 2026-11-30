@@ -927,6 +927,53 @@ TEST_CASE("a cycle drops a run-time wait before a build-time one") {
                                                     "app-misc/q-2 <- app-misc/p-2 b"});
 }
 
+TEST_CASE("a cycle is broken inside itself, never ahead of a build-time wait nothing installed "
+          "satisfies") {
+    // c and d need each other to build, base needs c, and lang needs base's new version, which
+    // nothing installed is: c and d break their cycle first, and lang waits for base.
+    const auto system =
+        make_system({{.cpv = "app-misc/lang-1", .deps = {{"DEPEND", "~dev-qt/base-1"}}},
+                     {.cpv = "dev-libs/c-1", .deps = {{"DEPEND", "dev-libs/d"}}},
+                     {.cpv = "dev-libs/d-1", .deps = {{"DEPEND", "dev-libs/c"}}},
+                     {.cpv = "dev-qt/base-1", .deps = {{"DEPEND", "dev-libs/c"}}}},
+                    {{.cpv = "app-misc/lang-1", .deps = {{"DEPEND", "~dev-qt/base-1"}}},
+                     {.cpv = "app-misc/lang-2", .deps = {{"DEPEND", "~dev-qt/base-2"}}},
+                     {.cpv = "dev-libs/c-1", .deps = {{"DEPEND", "dev-libs/d"}}},
+                     {.cpv = "dev-libs/c-2", .deps = {{"DEPEND", "dev-libs/d"}}},
+                     {.cpv = "dev-libs/d-1", .deps = {{"DEPEND", "dev-libs/c"}}},
+                     {.cpv = "dev-libs/d-2", .deps = {{"DEPEND", "dev-libs/c"}}},
+                     {.cpv = "dev-qt/base-1", .deps = {{"DEPEND", "dev-libs/c"}}},
+                     {.cpv = "dev-qt/base-2", .deps = {{"DEPEND", "dev-libs/c"}}}});
+    CHECK(ordered(system) == std::vector<std::string>{"dev-libs/c-2 <- dev-libs/d-2 b",
+                                                      "dev-libs/d-2 <- dev-libs/c-2 b",
+                                                      "dev-qt/base-2 <- dev-libs/c-2 b",
+                                                      "app-misc/lang-2 <- dev-qt/base-2 b"});
+    const auto& [store, evaluated] = system;
+    const auto found = egraph::plan_updates(store, evaluated, egraph::UseRebuilds::none);
+    std::vector<std::string> hard;
+    for (const auto& merge : found.merges) {
+        for (const auto& wait : merge.waits) {
+            if (wait.kinds.hard) {
+                hard.emplace_back(evaluated.string(evaluated.candidates.at(merge.candidate).cpv));
+            }
+        }
+    }
+    CHECK(hard == std::vector<std::string>{"app-misc/lang-2"});
+}
+
+TEST_CASE("a cycle drops a satisfied build-time wait before an unsatisfied run-time one") {
+    // a needs b's new version to run, which nothing installed is; b needs a to build, which
+    // the installed one does: b goes first, as emerge's priorities rank them.
+    const auto system =
+        make_system({{.cpv = "app-misc/a-1"}, {.cpv = "app-misc/b-1"}},
+                    {{.cpv = "app-misc/a-1"},
+                     {.cpv = "app-misc/a-2", .deps = {{"RDEPEND", ">=app-misc/b-2"}}},
+                     {.cpv = "app-misc/b-1"},
+                     {.cpv = "app-misc/b-2", .deps = {{"BDEPEND", "app-misc/a"}}}});
+    CHECK(ordered(system) == std::vector<std::string>{"app-misc/b-2 <- app-misc/a-2 b",
+                                                      "app-misc/a-2 <- app-misc/b-2 r"});
+}
+
 TEST_CASE("the table lists merges in order, each with the places it waits for") {
     const auto system =
         make_system({{.cpv = "app-misc/glibmm-1"},

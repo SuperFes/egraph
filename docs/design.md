@@ -777,7 +777,12 @@ reaches is merged, through installed packages too, so the waits are what emerge-
 scheduling needs; `test_waits.py` holds them to the scheduler graph emerge builds from egraph's
 own resume list. The order honours the waits by a dependency of the merge's own where a cycle
 allows, then the waits through installed packages; the displays list only the earlier ones by a
-dependency of its own.
+dependency of its own. A cycle breaks only inside itself (a strongly connected component of the
+waits that waits for nothing else left), at the merge whose waits emerge's
+`DepPrioritySatisfiedRange` drops soonest, satisfied meaning an installed package matches the
+atom. A build-time wait nothing installed satisfies (`~dev-qt/qtbase-${PV}` while the old
+qtbase is installed) is hard: no cycle drops it, and the scheduler never passes over it as
+queued after the build, as it does emerge's other later merges.
 
 `egraph-build --worker` builds and merges, or uninstalls, what egraph-exec asks of it, one
 package at a time: JSON requests on stdin, JSON events (each phase, then merged or uninstalled,

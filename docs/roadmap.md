@@ -679,6 +679,15 @@ emerge skips its deep walk over @world. Then egraph schedules and runs the merge
     before `_ignore_runtime`); the displays list it with the others. `test_waits.py` now holds
     PDEPEND's waits to emerge's order too (`slotops` broke it), and the plan's unit tests a
     PDEPEND alone and in a cycle with an RDEPEND.
+  - 16k5b (done): hard waits. A live `exec -uDN @world` built qtlanguageserver-6.12.1 against
+    the installed qtbase-6.11: stuck early on a cycle, the order took the merge with the fewest
+    build-time waits from all those left, a leaf waiting only for qtbase, and the scheduler
+    passed over qtbase as queued after it. A cycle now breaks only inside itself (a strongly
+    connected component no wait leaves), by emerge's `DepPrioritySatisfiedRange` levels; a
+    DEPEND or BDEPEND outside a || that nothing installed satisfies is `WaitKinds::hard`, never
+    dropped, and the scheduler waits for it wherever it is queued. Scenario `hard-waits`.
+  - 16k5c: a cycle of hard waits (emerge's "circular dependencies") refuses the plan, as emerge
+    does, rather than ordering through it.
   - 16k6 (done): the live view in the living app, through the status file the emerge view reads;
     egraph's own log, never `emerge.log` (16k6b3).
     - 16k6a (done): `emerge::snapshot_json` writes a snapshot as portage's `build_snapshot()`
