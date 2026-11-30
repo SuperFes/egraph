@@ -1,6 +1,7 @@
 #include "helpers.hpp"
 
 #include "notify.hpp"
+#include "restart.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -204,6 +205,10 @@ using egraph::SummaryAction;
 // wait runs the next step on it, a stop once there are none.
 const egraph::Seconds start = now;
 
+// The executable running, and a file replacing it.
+constexpr egraph::os::FileIdentity running_file{.inode = 1};
+constexpr egraph::os::FileIdentity replacing_file{.inode = 2};
+
 struct FakeWorld {
     egraph::Seconds time = start;
     std::vector<Notice> all{};
@@ -218,11 +223,16 @@ struct FakeWorld {
     std::vector<std::optional<std::chrono::milliseconds>> timeouts{};
     std::vector<std::function<std::expected<NotifyWake, std::string>(FakeWorld&)>> steps{};
     std::size_t step = 0;
+    // The file at the executable's path; each restart, and why it fails (none succeeds).
+    std::optional<egraph::os::FileIdentity> executable = running_file;
     std::size_t restarts = 0;
-    // Why a restart fails; none succeeds.
     std::optional<std::string> restart_error{};
+    egraph::Replacement replacement{running_file};
 
     [[nodiscard]] egraph::Seconds now() const { return time; }
+    [[nodiscard]] std::chrono::steady_clock::time_point steady() const {
+        return std::chrono::steady_clock::time_point{} + (time - start);
+    }
     [[nodiscard]] egraph::NotifyView view() const {
         return {.shown = egraph::shown_notices(all, set_aside, time),
                 .set_aside = set_aside,
@@ -259,8 +269,15 @@ struct FakeWorld {
         }
         return {};
     }
+    // The executable, told replaced by the Replacement SelfRestart goes by: it settles only
+    // from when replaced() first sees the new file.
+    bool replaced() { return replacement.seen(executable, steady()); }
+    [[nodiscard]] std::optional<std::chrono::milliseconds> settling() const {
+        return replacement.wait(steady());
+    }
     std::string restart() {
         ++restarts;
+        replacement.keep();
         return restart_error.value_or("");
     }
     std::expected<NotifyWake, std::string> wait(std::optional<std::chrono::milliseconds> timeout) {
@@ -273,6 +290,12 @@ struct FakeWorld {
 };
 
 NotifyWake nothing() {
+    return {};
+}
+
+// Nothing, a second on.
+NotifyWake a_second_later(FakeWorld& world) {
+    world.time += std::chrono::seconds{1};
     return {};
 }
 
@@ -447,24 +470,43 @@ TEST_CASE("notify ends with the error its wait ended with") {
 }
 
 TEST_CASE("a replaced executable takes the summary down and forgets it, for the new one to post") {
-    FakeWorld world{.all = {notice("glsa:1", "a")}};
-    world.steps = {[](FakeWorld&) { return NotifyWake{.replaced = true}; }};
+    FakeWorld world{.all = {notice("glsa:1", "a")}, .executable = replacing_file};
+    world.steps = {a_second_later};
     std::ostringstream log;
     REQUIRE(egraph::keep_notified(world, log));
+    // Once the new file has settled.
+    CHECK(world.timeouts ==
+          std::vector<std::optional<std::chrono::milliseconds>>{std::chrono::milliseconds{1000}});
     CHECK(world.restarts == 1);
     CHECK(world.closes == std::vector<std::uint32_t>{1});
     CHECK(world.notified.empty());
     CHECK(log.str() == "egraph: notify: restarting, as its executable was replaced\n");
 }
 
+TEST_CASE("an executable replaced after a wake, before the next wait watches, still restarts") {
+    FakeWorld world{.all = {notice("glsa:1", "a")}};
+    world.steps = {[](FakeWorld& at) {
+                       at.executable = replacing_file;
+                       return nothing();
+                   },
+                   a_second_later};
+    std::ostringstream log;
+    REQUIRE(egraph::keep_notified(world, log));
+    CHECK(world.timeouts == std::vector<std::optional<std::chrono::milliseconds>>{
+                                std::nullopt, std::chrono::milliseconds{1000}});
+    CHECK(world.restarts == 1);
+}
+
 TEST_CASE("a restart that fails is logged, and the summary posted again") {
-    FakeWorld world{.all = {notice("glsa:1", "a")}, .restart_error = "egraph: Permission denied"};
-    world.steps = {[](FakeWorld&) { return NotifyWake{.replaced = true}; }};
+    FakeWorld world{.all = {notice("glsa:1", "a")},
+                    .executable = replacing_file,
+                    .restart_error = "egraph: Permission denied"};
+    world.steps = {a_second_later};
     std::ostringstream log;
     REQUIRE(egraph::keep_notified(world, log));
     CHECK(world.restarts == 1);
     CHECK(world.posts.size() == 2);
-    CHECK(world.notified == egraph::notified_now(world.all, now));
+    CHECK(world.notified == egraph::notified_now(world.all, now + std::chrono::seconds{1}));
     CHECK(log.str().ends_with(
         "egraph: notify: cannot restart, so keeps running: egraph: Permission denied\n"));
 }

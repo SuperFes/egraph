@@ -1,6 +1,7 @@
 #include "watch.hpp"
 
 #include "os.hpp"
+#include "restart.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -25,6 +26,10 @@ namespace {
 
 using Paths = std::vector<std::filesystem::path>;
 
+// The executable running, and a file replacing it.
+constexpr egraph::os::FileIdentity running_file{.inode = 1};
+constexpr egraph::os::FileIdentity replacing_file{.inode = 2};
+
 // A watcher whose waits follow a script, each moving a clock on: a change or a stop after a
 // while, or nothing until the timeout. A stop once the script runs out.
 struct Step {
@@ -47,8 +52,10 @@ struct World {
     std::vector<bool> stale;
     std::size_t stale_asked = 0;
     std::optional<std::string> watch_error;
-    // When the executable's replacement is due; each restart, and why it fails (none succeeds).
-    std::optional<Debounce::Clock::time_point> replaced;
+    // The file at the executable's path, and the refresh (counted from 1) that replaces it as
+    // it runs; each restart, and why it fails (none succeeds).
+    std::optional<egraph::os::FileIdentity> executable = running_file;
+    std::optional<std::size_t> replaced_in_refresh;
     std::vector<Debounce::Clock::time_point> restarts;
     std::optional<std::string> restart_error;
     // Each tick, and how soon each asks to be woken.
@@ -56,21 +63,21 @@ struct World {
     std::optional<milliseconds> tick_wants;
 };
 
+// The world's executable, told replaced by the Replacement SelfRestart goes by: it settles only
+// from when due() first sees the new file.
 struct FakeSelf {
     World* world;
+    egraph::Replacement replacement{running_file};
 
     [[nodiscard]] std::optional<milliseconds> wait(Debounce::Clock::time_point now) const {
-        if (!world->replaced) {
-            return std::nullopt;
-        }
-        return std::max(milliseconds{0}, std::chrono::ceil<milliseconds>(*world->replaced - now));
+        return replacement.wait(now);
     }
-    [[nodiscard]] bool due(Debounce::Clock::time_point now) const {
-        return world->replaced && now >= *world->replaced;
+    [[nodiscard]] bool due(Debounce::Clock::time_point now) {
+        return replacement.seen(world->executable, now);
     }
     std::string restart() {
         world->restarts.push_back(world->clock);
-        world->replaced.reset();
+        replacement.keep();
         return world->restart_error.value_or("");
     }
 };
@@ -99,6 +106,9 @@ std::expected<void, std::string> run(World& world, std::ostream& log) {
     return egraph::keep_fresh(
         [&world]() -> std::expected<Paths, std::string> {
             world.refreshed.push_back(world.clock);
+            if (world.replaced_in_refresh == world.refreshed.size()) {
+                world.executable = replacing_file;
+            }
             const auto at = std::min(world.refreshed.size(), world.refreshes.size()) - 1;
             return world.refreshes.at(at);
         },
@@ -254,7 +264,7 @@ TEST_CASE("watching ends with the error when no watcher can be opened or waited 
 
 TEST_CASE("a replaced executable restarts between refreshes, once its file settles") {
     World world;
-    world.replaced = at(milliseconds{1000});
+    world.executable = replacing_file;
     world.steps = {{.times_out = true}};
     std::ostringstream log;
     CHECK(run(world, log));
@@ -264,9 +274,21 @@ TEST_CASE("a replaced executable restarts between refreshes, once its file settl
     CHECK(log.str().ends_with("egraph: watch: restarting, as its executable was replaced\n"));
 }
 
+TEST_CASE("an executable replaced while a refresh runs restarts, though no watcher saw it go") {
+    World world;
+    world.replaced_in_refresh = 2;
+    world.steps = {change(milliseconds{100}), {.times_out = true}, {.times_out = true}};
+    std::ostringstream log;
+    CHECK(run(world, log));
+    CHECK(world.refreshed == std::vector{at(milliseconds{0}), at(milliseconds{3100})});
+    CHECK(world.timeouts == std::vector<std::optional<milliseconds>>{
+                                std::nullopt, milliseconds{3000}, milliseconds{1000}});
+    CHECK(world.restarts == std::vector{at(milliseconds{4100})});
+}
+
 TEST_CASE("a restart that fails is logged, and watching goes on") {
     World world;
-    world.replaced = at(milliseconds{1000});
+    world.executable = replacing_file;
     world.restart_error = "/usr/bin/egraph: Exec format error";
     world.steps = {{.times_out = true}, change(milliseconds{100}), {.times_out = true}};
     std::ostringstream log;
